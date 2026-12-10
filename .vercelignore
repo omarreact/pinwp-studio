@@ -4,3 +4,5 @@ scripts/
 docs/
 connector/
 runtime/
+bun.lock
+dev-dist/
