@@ -336,6 +336,8 @@ function createInitialState(): BrowserState {
     liveLinkPass: 'localwp-demo',
     customDomain: 'agency-starter.local',
     lastSnapshotAt: null,
+    wpSetupCompleted: true,
+    tagline: 'Built locally with PinWP',
   };
 
   const starterBlueprint: BlueprintRecord = {
@@ -1137,3 +1139,72 @@ export async function removeRuntimeVersion(kind: 'php' | 'wordpress', key: strin
 export function changeWebServer(id: string, webServer: WebServerType): Promise<SiteRecord> {
   return updateSiteSettings(id, { webServer });
 }
+
+export async function completeWpSetup(
+  id: string,
+  input: { siteTitle: string; adminUser: string; adminEmail: string; tagline?: string },
+): Promise<SiteRecord> {
+  const state = loadState();
+  const site = requireSite(state, id);
+  const title = input.siteTitle.trim() || site.name;
+  const user = input.adminUser.trim() || site.adminUser || 'admin';
+  const email = input.adminEmail.trim() || 'admin@local.test';
+  const tagline = input.tagline?.trim() || 'Just another WordPress site';
+
+  site.name = title;
+  site.adminUser = user;
+  site.tagline = tagline;
+  site.wpSetupCompleted = true;
+  site.provisioned = true;
+  site.status = 'running';
+
+  const tables = state.tables[id] ?? defaultTables(site);
+  const setOpt = (name: string, val: string) => {
+    const existing = tables.wp_options.find((r) => r.option_name === name);
+    if (existing) existing.option_value = val;
+    else tables.wp_options.push({ option_name: name, option_value: val });
+  };
+  setOpt('blogname', title);
+  setOpt('blogdescription', tagline);
+
+  if (tables.wp_users.length > 0) {
+    tables.wp_users[0].user_login = user;
+    tables.wp_users[0].user_email = email;
+    tables.wp_users[0].display_name = user;
+  } else {
+    tables.wp_users.push({ ID: '1', user_login: user, user_email: email, display_name: user });
+  }
+  state.tables[id] = tables;
+  saveState(state);
+  return site;
+}
+
+export async function listWpPosts(id: string): Promise<Array<Record<string, string>>> {
+  const state = loadState();
+  requireSite(state, id);
+  const tables = state.tables[id] ?? defaultTables(requireSite(state, id));
+  return tables.wp_posts ?? [];
+}
+
+export async function createWpPost(
+  id: string,
+  postTitle: string,
+  postType: 'post' | 'page' = 'post',
+): Promise<Array<Record<string, string>>> {
+  const state = loadState();
+  const site = requireSite(state, id);
+  const tables = state.tables[id] ?? defaultTables(site);
+  const nextId = String(
+    tables.wp_posts.reduce((max, r) => Math.max(max, Number(r.ID) || 0), 0) + 1,
+  );
+  tables.wp_posts.unshift({
+    ID: nextId,
+    post_title: postTitle.trim() || `New ${postType}`,
+    post_status: 'publish',
+    post_type: postType,
+  });
+  state.tables[id] = tables;
+  saveState(state);
+  return tables.wp_posts;
+}
+

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Activity, BookOpen, Camera, Check, ChevronRight, CircleStop, Cloud, Copy, Database,
-  Download, FileText, Globe2, HelpCircle, Laptop, Layers, Lock, Mail, Moon, Paintbrush,
-  Play, Plus, Puzzle, RefreshCw, RotateCcw, Search, Server, ShieldCheck, SquareTerminal,
-  Sun, Trash2, Upload,
+  Activity, Camera, Check, ChevronRight, CircleStop, Copy, Database,
+  Download, ExternalLink, FileText, Globe2, HelpCircle, Laptop, Layers, Lock, Mail, Moon,
+  Paintbrush, Play, Plus, Puzzle, RefreshCw, RotateCcw, Search, Server,
+  ShieldCheck, SquareTerminal, Sun, Trash2, Upload, Zap,
 } from 'lucide-react';
 import * as api from './lib/tauri';
 import { AddonsPanel, BlueprintsPanel } from './components/AddonsBlueprintsPanels';
@@ -11,6 +11,7 @@ import { CreateSiteModal } from './components/CreateSiteModal';
 import { HelpDocsPanel } from './components/HelpDocsPanel';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ThemesPluginsPanel } from './components/ThemesPluginsPanel';
+import { WordPressBrowser, type WpBrowserRoute } from './components/WordPressBrowser';
 import type {
   AddonRecord, BlueprintRecord, CompatibilityMatrixReport, CompatibilityReport, CreateSiteInput,
   DeployInput, GitInfo, LogRecord, MailpitMessage, ProvisionResult, RuntimePreflight,
@@ -30,8 +31,8 @@ const defaultDeploy: DeployInput = {
 
 function statusLabel(site?: SiteRecord) {
   if (!site) return 'No site selected';
-  if (site.status === 'running') return 'Running';
-  if (!site.provisioned) return 'Setup required';
+  if (site.status === 'running') return site.wpSetupCompleted === false ? 'Ready for setup' : 'Running';
+  if (!site.provisioned) return 'Not installed';
   return site.status === 'error' ? 'Needs attention' : 'Stopped';
 }
 
@@ -50,10 +51,15 @@ function bytes(value: number) {
 }
 
 export default function App() {
+  const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const standaloneSiteId = searchParams?.get('wp-browser') || null;
+  const initialBrowserRoute = (searchParams?.get('route') as WpBrowserRoute) || 'install';
+
   const [sites, setSites] = useState<SiteRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState('Overview');
+  const [tab, setTab] = useState<'Overview' | 'WP Browser' | 'Themes & Plugins' | 'Database & Tools' | 'Blueprints' | 'Add-ons' | 'Help Docs'>('Overview');
+  const [browserRoute, setBrowserRoute] = useState<WpBrowserRoute>(initialBrowserRoute);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [runtimeMode, setRuntimeMode] = useState<'tauri' | 'python' | 'browser'>('browser');
   const [preflight, setPreflight] = useState<RuntimePreflight>();
@@ -62,7 +68,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [showCreate, setShowCreate] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<ProvisionResult>();
+
+  // Database & Tools sub-tabs
+  const [toolsSubtab, setToolsSubtab] = useState<'database' | 'mailpit' | 'livelinks' | 'shell' | 'logs' | 'snapshots' | 'deploy' | 'versions'>('database');
   const [dbSql, setDbSql] = useState('SELECT option_name, option_value FROM wp_options LIMIT 25;');
   const [dbWrite, setDbWrite] = useState(false);
   const [dbOutput, setDbOutput] = useState('');
@@ -84,7 +94,6 @@ export default function App() {
   const [deploy, setDeploy] = useState<DeployInput>(defaultDeploy);
   const [deployOutput, setDeployOutput] = useState('');
   const [runtimeVersions, setRuntimeVersions] = useState<RuntimeVersionCatalog>();
-  const [toolsSubtab, setToolsSubtab] = useState<'mailpit' | 'livelinks' | 'shell' | 'logs' | 'versions'>('mailpit');
 
   const refresh = async () => {
     const [mode, nextSites, nextPreflight, nextBlueprints, nextAddons] = await Promise.all([
@@ -99,7 +108,10 @@ export default function App() {
     setPreflight(nextPreflight);
     setBlueprints(nextBlueprints);
     setAddons(nextAddons);
-    setSelectedId((current) => (current && nextSites.some((site) => site.id === current) ? current : nextSites[0]?.id));
+    setSelectedId((current) => {
+      if (standaloneSiteId && nextSites.some((s) => s.id === standaloneSiteId)) return standaloneSiteId;
+      return current && nextSites.some((site) => site.id === current) ? current : nextSites[0]?.id;
+    });
   };
 
   useEffect(() => {
@@ -117,8 +129,8 @@ export default function App() {
   useEffect(() => {
     if (!selected) return;
     setDeploy((d) => ({ ...d, siteId: selected.id }));
-    if (tab === 'Blueprints') api.listSnapshots(selected.id).then(setSnapshots).catch(() => {});
-    if (tab === 'Tools') {
+    if (tab === 'Database & Tools') {
+      api.listSnapshots(selected.id).then(setSnapshots).catch(() => {});
       api.listLogs(selected.id).then(setLogs).catch(() => {});
       api.listMailpitMessages(selected.id).then((msgs) => {
         setMailpitMessages(msgs);
@@ -144,43 +156,72 @@ export default function App() {
     }
   }
 
+  function openSetupOrRoute(site: SiteRecord, route: WpBrowserRoute) {
+    setSelectedId(site.id);
+    setBrowserRoute(route);
+    setTab('WP Browser');
+    if (runtimeMode === 'python') {
+      const suffix = route === 'install' ? '/wp-admin/install.php' : route === 'admin' ? '/wp-admin/' : '/';
+      api.openExternal(`http://127.0.0.1:${site.port}${suffix}`).catch(() => {});
+    } else if (runtimeMode === 'tauri') {
+      const base = `${site.sslTrusted ? 'https' : 'http'}://${site.domain}`;
+      const suffix = route === 'install' ? '/wp-admin/install.php' : route === 'admin' ? '/wp-admin/' : '/';
+      api.openExternal(`${base}${suffix}`).catch(() => {});
+    }
+  }
+
+  // One-Click Install WordPress (works either on an unprovisioned site or by creating a fresh one immediately)
+  async function handleOneClickInstallWordPress(existingSite?: SiteRecord) {
+    setCredentials(undefined);
+    await run(async () => {
+      let target = existingSite;
+      if (!target) {
+        let index = sites.length + 1;
+        let candidateSlug = `wp-site-${index}`;
+        while (sites.some((s) => s.slug === candidateSlug)) {
+          index += 1;
+          candidateSlug = `wp-site-${index}`;
+        }
+        target = await api.createSite({
+          name: `WordPress Site ${index}`,
+          slug: candidateSlug,
+          phpVersion: '8.4',
+          wordpressVersion: 'Latest',
+          databaseMode: 'sqlite',
+          webServer: 'nginx',
+          adminUser: 'admin',
+        });
+      }
+      const result = await api.provisionSite(target.id);
+      const updatedSite: SiteRecord = { ...result.site, wpSetupCompleted: false };
+      setSites((current) => {
+        const exists = current.some((s) => s.id === updatedSite.id);
+        return exists
+          ? current.map((s) => (s.id === updatedSite.id ? updatedSite : s))
+          : [updatedSite, ...current];
+      });
+      setCredentials(result);
+      openSetupOrRoute(updatedSite, 'install');
+    }, 'WordPress installed! Setup tab is ready.');
+  }
+
+  async function handleCreateAndInstall(input: CreateSiteInput) {
+    setCredentials(undefined);
+    await run(async () => {
+      const created = await api.createSite(input);
+      const result = await api.provisionSite(created.id);
+      const readySite: SiteRecord = { ...result.site, wpSetupCompleted: Boolean(input.blueprintId) };
+      setSites((c) => [readySite, ...c]);
+      setCredentials(result);
+      setShowCreate(false);
+      openSetupOrRoute(readySite, readySite.wpSetupCompleted ? 'admin' : 'install');
+    }, `WordPress installed for "${input.name}".`);
+  }
+
   async function handleLifecycle(action: 'start' | 'stop') {
     if (!selected) return;
     const updated = await run(() => (action === 'start' ? api.startSite(selected.id) : api.stopSite(selected.id)));
     if (updated) setSites((current) => current.map((s) => (s.id === updated.id ? updated : s)));
-  }
-
-  async function handleStartAllOrStopAll() {
-    const anyStopped = sites.some((s) => s.provisioned && s.status !== 'running');
-    await run(async () => {
-      const next = await Promise.all(
-        sites.map((s) => {
-          if (!s.provisioned) return Promise.resolve(s);
-          return anyStopped ? api.startSite(s.id) : api.stopSite(s.id);
-        }),
-      );
-      setSites(next);
-    }, anyStopped ? 'Started all provisioned sites.' : 'Stopped all running sites.');
-  }
-
-  async function handleProvision() {
-    if (!selected) return;
-    setCredentials(undefined);
-    const result = await run(() => api.provisionSite(selected.id), 'WordPress installed and running locally.');
-    if (result) {
-      setSites((current) => current.map((s) => (s.id === result.site.id ? result.site : s)));
-      setCredentials(result);
-    }
-  }
-
-  async function handleCreateSite(input: CreateSiteInput) {
-    const site = await run(() => api.createSite(input), `Created "${input.name}" (${input.slug}.local).`);
-    if (site) {
-      setSites((c) => [site, ...c]);
-      setSelectedId(site.id);
-      setShowCreate(false);
-      setTab('Overview');
-    }
   }
 
   async function handleUpdateSelected(updates: Partial<SiteRecord>, successMsg?: string) {
@@ -200,26 +241,61 @@ export default function App() {
 
   async function handleDeleteSite() {
     if (!selected) return;
-    if (!window.confirm(`Delete "${selected.name}" and its local workspace?`)) return;
     await run(() => api.deleteSite(selected.id), `Deleted "${selected.name}".`);
     const remaining = sites.filter((s) => s.id !== selected.id);
     setSites(remaining);
     setSelectedId(remaining[0]?.id);
+    setConfirmDeleteId(null);
   }
 
-  const tabs = ['Overview', 'Themes & Plugins', 'Database', 'Tools', 'Blueprints', 'Add-ons', 'Connect', 'Help Docs'];
-  const localUrl = selected ? `${selected.sslTrusted ? 'https' : 'http'}://${selected.domain}` : '';
-  const runtimeLabel = runtimeMode === 'python' ? 'Python Desktop' : runtimeMode === 'tauri' ? 'Tauri Desktop' : 'Offline Browser PWA';
+  // Standalone full-screen WordPress Browser Tab (?wp-browser=<siteId>&route=...)
+  if (standaloneSiteId) {
+    const standaloneSite = sites.find((s) => s.id === standaloneSiteId);
+    if (!standaloneSite) {
+      return (
+        <div className="standalone-empty">
+          <div className="wp-install-card">
+            <h2>Loading WordPress site…</h2>
+            <p className="muted-copy">If this site was removed, return to PinWP Studio.</p>
+            <a href="/" className="btn-primary">Back to PinWP Studio</a>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="standalone-wrapper">
+        <WordPressBrowser
+          standalone
+          site={standaloneSite}
+          route={browserRoute}
+          onRouteChange={setBrowserRoute}
+          onSiteUpdated={(updated) => setSites((curr) => curr.map((s) => (s.id === updated.id ? updated : s)))}
+          onNotice={setNotice}
+        />
+      </div>
+    );
+  }
+
+  const siteTabs: Array<'Overview' | 'WP Browser' | 'Themes & Plugins' | 'Database & Tools'> = [
+    'Overview',
+    'WP Browser',
+    'Themes & Plugins',
+    'Database & Tools',
+  ];
+  const runtimeLabel = runtimeMode === 'python' ? 'Python Desktop' : runtimeMode === 'tauri' ? 'Desktop App' : 'Offline Browser';
+  const browserTabHref = selected
+    ? `?wp-browser=${encodeURIComponent(selected.id)}&route=${selected.wpSetupCompleted ? 'admin' : 'install'}`
+    : '#';
 
   return (
     <div className="local-shell">
       <nav className="icon-rail" aria-label="Primary navigation">
-        <div className="rail-logo" title="PinWP Local Studio">L</div>
+        <div className="rail-logo" title="PinWP Studio">W</div>
         <button
           type="button"
-          className={['Overview', 'Themes & Plugins', 'Database', 'Tools'].includes(tab) ? 'active' : ''}
+          className={['Overview', 'WP Browser', 'Themes & Plugins', 'Database & Tools'].includes(tab) ? 'active' : ''}
           onClick={() => setTab('Overview')}
-          title="Local Sites"
+          title="Sites"
         >
           <Laptop size={18} />
         </button>
@@ -238,14 +314,6 @@ export default function App() {
           title="Add-ons"
         >
           <Puzzle size={18} />
-        </button>
-        <button
-          type="button"
-          className={tab === 'Connect' ? 'active' : ''}
-          onClick={() => setTab('Connect')}
-          title="Connect & Deploy"
-        >
-          <Cloud size={18} />
         </button>
         <button
           type="button"
@@ -275,10 +343,20 @@ export default function App() {
               {runningCount} running · {sites.length} total
             </span>
           </div>
-          <button type="button" className="add-site-icon" onClick={() => setShowCreate(true)} title="Add new site">
+          <button type="button" className="add-site-icon" onClick={() => setShowCreate(true)} title="Create site">
             <Plus size={16} />
           </button>
         </div>
+
+        <button
+          type="button"
+          className="btn-primary compact full-width"
+          disabled={busy}
+          onClick={() => handleOneClickInstallWordPress()}
+        >
+          <Zap size={14} />
+          <span>1-Click Install WP</span>
+        </button>
 
         <label className="search-box">
           <Search size={14} />
@@ -286,13 +364,16 @@ export default function App() {
         </label>
 
         <div className="site-list">
-          {filtered.length === 0 && <div className="empty-sidebar">No local sites match "{query}".</div>}
+          {filtered.length === 0 && <div className="empty-sidebar">No sites match "{query}".</div>}
           {filtered.map((site) => (
             <button
               type="button"
               key={site.id}
               className={`site-row ${selectedId === site.id ? 'active' : ''}`}
-              onClick={() => setSelectedId(site.id)}
+              onClick={() => {
+                setSelectedId(site.id);
+                setConfirmDeleteId(null);
+              }}
             >
               <div className="site-row-main">
                 <strong>{site.name}</strong>
@@ -304,12 +385,6 @@ export default function App() {
             </button>
           ))}
         </div>
-
-        <div className="sidebar-footer">
-          <button type="button" className="btn-secondary compact full-width" onClick={handleStartAllOrStopAll} disabled={sites.length === 0 || busy}>
-            {sites.some((s) => s.provisioned && s.status !== 'running') ? 'Start all' : 'Stop all'}
-          </button>
-        </div>
       </aside>
 
       <main className="workspace">
@@ -318,99 +393,193 @@ export default function App() {
             <div className="topbar-breadcrumb">
               <span>{runtimeLabel}</span>
               <span aria-hidden="true">/</span>
-              <span className="mono">{selected ? selected.path : '~/Local Sites'}</span>
+              <span className="mono">{selected ? selected.domain : 'Ready'}</span>
             </div>
-            <h1>{selected?.name || 'Local WordPress Studio'}</h1>
+            <h1>{selected?.name || 'PinWP Studio'}</h1>
           </div>
 
           <div className="top-actions">
             <PWAInstallButton />
+            {selected && !selected.provisioned && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={busy}
+                onClick={() => handleOneClickInstallWordPress(selected)}
+              >
+                <Zap size={15} />
+                <span>Install WordPress &amp; Open Setup</span>
+              </button>
+            )}
             {selected && selected.provisioned && (
               <>
                 <button
                   type="button"
                   className="btn-secondary"
                   disabled={selected.status !== 'running'}
-                  onClick={() => (runtimeMode === 'browser' ? setTab('Themes & Plugins') : api.openExternal(`${localUrl}/wp-admin/`))}
+                  onClick={() => openSetupOrRoute(selected, selected.wpSetupCompleted ? 'admin' : 'install')}
                 >
                   <ShieldCheck size={15} />
-                  <span>WP Admin</span>
+                  <span>{selected.wpSetupCompleted ? 'WP Admin' : 'Open Setup'}</span>
                 </button>
                 <button
                   type="button"
                   className="btn-secondary"
                   disabled={selected.status !== 'running'}
-                  onClick={() => (runtimeMode === 'browser' ? setTab('Themes & Plugins') : api.openExternal(localUrl))}
+                  onClick={() => openSetupOrRoute(selected, 'site')}
                 >
                   <Globe2 size={15} />
                   <span>Open Site</span>
                 </button>
+                <a
+                  href={browserTabHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary"
+                >
+                  <ExternalLink size={14} />
+                  <span>Browser Tab</span>
+                </a>
+                {selected.status === 'running' ? (
+                  <button type="button" className="btn-danger" disabled={busy} onClick={() => handleLifecycle('stop')}>
+                    <CircleStop size={15} />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button type="button" className="btn-secondary" disabled={busy} onClick={() => handleLifecycle('start')}>
+                    <Play size={15} />
+                    <span>Start</span>
+                  </button>
+                )}
               </>
-            )}
-            {selected && !selected.provisioned && (
-              <button type="button" className="btn-primary" disabled={busy} onClick={handleProvision}>
-                <Plus size={15} />
-                <span>Install WordPress</span>
-              </button>
-            )}
-            {selected && selected.provisioned && (
-              selected.status === 'running' ? (
-                <button type="button" className="btn-danger" disabled={busy} onClick={() => handleLifecycle('stop')}>
-                  <CircleStop size={15} />
-                  <span>Stop site</span>
-                </button>
-              ) : (
-                <button type="button" className="btn-primary" disabled={busy} onClick={() => handleLifecycle('start')}>
-                  <Play size={15} />
-                  <span>Start site</span>
-                </button>
-              )
             )}
           </div>
         </header>
 
-        <nav className="tabbar" aria-label="Site workspace">
-          {tabs.map((item) => (
-            <button
-              type="button"
-              key={item}
-              className={tab === item ? 'active' : ''}
-              onClick={() => setTab(item)}
-            >
-              {item}
-            </button>
-          ))}
-        </nav>
+        {selected && !['Blueprints', 'Add-ons', 'Help Docs'].includes(tab) && (
+          <nav className="tabbar" aria-label="Site workspace">
+            {siteTabs.map((item) => (
+              <button
+                type="button"
+                key={item}
+                className={tab === item ? 'active' : ''}
+                onClick={() => setTab(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </nav>
+        )}
 
-        {notice && <div className="notice">{notice}</div>}
+        {notice && (
+          <div className="notice notice-row">
+            <span>{notice}</span>
+            {selected?.provisioned && (
+              <a href={browserTabHref} target="_blank" rel="noopener noreferrer" className="notice-link">
+                Open Setup in New Browser Tab ↗
+              </a>
+            )}
+          </div>
+        )}
 
         {!selected && !['Add-ons', 'Help Docs'].includes(tab) ? (
           <section className="welcome">
             <div className="welcome-icon">
-              <Laptop size={28} />
+              <Zap size={28} />
             </div>
-            <h2>Create a new local WordPress site</h2>
-            <p>Spin up isolated PHP, nginx/Apache, and SQLite/MariaDB sites offline, customize themes and plugins, and save reusable Blueprints.</p>
-            <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
-              <Plus size={16} />
-              <span>Create a new site</span>
-            </button>
+            <h2>Install WordPress in One Click</h2>
+            <p>Spin up an offline WordPress site and launch the setup tab right in your browser—no terminal or manual database config required.</p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={busy}
+                onClick={() => handleOneClickInstallWordPress()}
+              >
+                <Zap size={16} />
+                <span>One-Click Install WordPress</span>
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => setShowCreate(true)}>
+                <Plus size={16} />
+                <span>Custom Site</span>
+              </button>
+            </div>
           </section>
         ) : (
           <div className="content">
             {tab === 'Overview' && selected && (
               <>
+                <section className="hero-action-card">
+                  <div>
+                    <span className="section-kicker">
+                      {selected.provisioned
+                        ? selected.wpSetupCompleted
+                          ? 'WordPress Ready'
+                          : 'Next Step: Finish 5-Minute Setup'
+                        : 'Ready to Install'}
+                    </span>
+                    <h2>
+                      {!selected.provisioned
+                        ? `Install WordPress on ${selected.domain}`
+                        : selected.wpSetupCompleted
+                          ? `${selected.name} is running locally`
+                          : `Open WordPress Setup for ${selected.domain}`}
+                    </h2>
+                    <p className="muted-copy">
+                      PHP {selected.phpVersion} · {selected.databaseMode === 'sqlite' ? 'SQLite Offline' : 'MariaDB 11.4'} · {selected.webServer}
+                    </p>
+                  </div>
+
+                  <div className="button-row">
+                    {!selected.provisioned ? (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={busy}
+                        onClick={() => handleOneClickInstallWordPress(selected)}
+                      >
+                        <Zap size={15} />
+                        <span>1-Click Install &amp; Open Setup</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={() => openSetupOrRoute(selected, selected.wpSetupCompleted ? 'admin' : 'install')}
+                        >
+                          <ShieldCheck size={15} />
+                          <span>{selected.wpSetupCompleted ? 'Open WP Admin' : 'Open WP Setup Tab'}</span>
+                        </button>
+                        <a
+                          href={browserTabHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-secondary"
+                        >
+                          <ExternalLink size={15} />
+                          <span>Open in New Browser Tab</span>
+                        </a>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => setTab('Themes & Plugins')}
+                        >
+                          <Paintbrush size={15} />
+                          <span>Customize Theme</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </section>
+
                 <section className="overview-table-card">
                   <div className="overview-card-head">
                     <div>
-                      <span className="section-kicker">Site Overview</span>
+                      <span className="section-kicker">Site Environment</span>
                       <h3>{selected.domain}</h3>
                     </div>
                     <div className="button-row">
-                      <button type="button" className="btn-secondary compact" onClick={() => setTab('Blueprints')}>
-                        <Layers size={14} />
-                        <span>Save as Blueprint</span>
-                      </button>
                       <button type="button" className="btn-secondary compact" onClick={handleCloneSite} disabled={busy}>
                         <Copy size={14} />
                         <span>Clone</span>
@@ -424,22 +593,35 @@ export default function App() {
                         <Download size={14} />
                         <span>Export</span>
                       </button>
-                      <button type="button" className="btn-danger compact" onClick={handleDeleteSite} disabled={busy}>
-                        <Trash2 size={14} />
-                      </button>
+                      {confirmDeleteId === selected.id ? (
+                        <>
+                          <button type="button" className="btn-danger compact" onClick={handleDeleteSite} disabled={busy}>
+                            Confirm Delete
+                          </button>
+                          <button type="button" className="btn-secondary compact" onClick={() => setConfirmDeleteId(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-danger compact"
+                          onClick={() => setConfirmDeleteId(selected.id)}
+                          disabled={busy}
+                          title="Delete site"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   <div className="spec-grid">
                     <div className="spec-row">
-                      <span>Site domain</span>
-                      <strong className="mono">{selected.domain}</strong>
-                    </div>
-                    <div className="spec-row">
                       <span>SSL</span>
                       <div className="spec-action-inline">
                         <span className={selected.sslTrusted ? 'status-text active' : 'status-text'}>
-                          {selected.sslTrusted ? 'Trusted HTTPS' : 'Untrusted'}
+                          {selected.sslTrusted ? 'Trusted HTTPS' : 'HTTP'}
                         </span>
                         <button
                           type="button"
@@ -447,30 +629,13 @@ export default function App() {
                           onClick={() =>
                             handleUpdateSelected(
                               { sslTrusted: !selected.sslTrusted, httpsEnabled: !selected.sslTrusted },
-                              !selected.sslTrusted ? 'Local SSL certificate trusted.' : 'Local SSL trust removed.',
+                              !selected.sslTrusted ? 'Local SSL enabled.' : 'Switched to HTTP.',
                             )
                           }
                         >
-                          {selected.sslTrusted ? 'Trusted' : 'Trust'}
+                          {selected.sslTrusted ? 'Disable' : 'Trust SSL'}
                         </button>
                       </div>
-                    </div>
-                    <div className="spec-row">
-                      <span>Web server</span>
-                      <select
-                        className="inline-select"
-                        value={selected.webServer}
-                        onChange={(e) =>
-                          handleUpdateSelected(
-                            { webServer: e.target.value as WebServerType },
-                            `Hot-swapped web server to ${e.target.value}.`,
-                          )
-                        }
-                      >
-                        <option value="nginx">nginx</option>
-                        <option value="apache">Apache</option>
-                        <option value="php-builtin">PHP Built-in</option>
-                      </select>
                     </div>
                     <div className="spec-row">
                       <span>PHP version</span>
@@ -478,7 +643,7 @@ export default function App() {
                         className="inline-select tabular-nums"
                         value={selected.phpVersion}
                         onChange={(e) =>
-                          handleUpdateSelected({ phpVersion: e.target.value }, `Hot-swapped PHP to ${e.target.value}.`)
+                          handleUpdateSelected({ phpVersion: e.target.value }, `Switched PHP to ${e.target.value}.`)
                         }
                       >
                         <option value="8.5">8.5.13</option>
@@ -489,34 +654,37 @@ export default function App() {
                       </select>
                     </div>
                     <div className="spec-row">
-                      <span>Database</span>
-                      <strong>{selected.databaseMode === 'sqlite' ? 'SQLite 3.46 (Offline)' : 'MariaDB 11.4'}</strong>
-                    </div>
-                    <div className="spec-row">
-                      <span>WordPress version</span>
-                      <strong className="tabular-nums">{selected.wordpressVersion === 'Latest' ? '7.1.5' : selected.wordpressVersion}</strong>
+                      <span>Web server</span>
+                      <select
+                        className="inline-select"
+                        value={selected.webServer}
+                        onChange={(e) =>
+                          handleUpdateSelected(
+                            { webServer: e.target.value as WebServerType },
+                            `Switched web server to ${e.target.value}.`,
+                          )
+                        }
+                      >
+                        <option value="nginx">nginx</option>
+                        <option value="apache">Apache</option>
+                        <option value="php-builtin">PHP Built-in</option>
+                      </select>
                     </div>
                     <div className="spec-row">
                       <span>One-click Admin</span>
-                      <div className="spec-action-inline">
-                        <label className="check-row inline-check">
-                          <input
-                            type="checkbox"
-                            checked={selected.oneClickAdmin}
-                            onChange={(e) =>
-                              handleUpdateSelected(
-                                { oneClickAdmin: e.target.checked },
-                                e.target.checked ? 'One-click Admin enabled.' : 'One-click Admin disabled.',
-                              )
-                            }
-                          />
-                          <span>{selected.oneClickAdmin ? `Auto-login as "${selected.adminUser}"` : 'Off'}</span>
-                        </label>
-                      </div>
-                    </div>
-                    <div className="spec-row">
-                      <span>Local port</span>
-                      <strong className="mono tabular-nums">{selected.port}</strong>
+                      <label className="check-row inline-check">
+                        <input
+                          type="checkbox"
+                          checked={selected.oneClickAdmin}
+                          onChange={(e) =>
+                            handleUpdateSelected(
+                              { oneClickAdmin: e.target.checked },
+                              e.target.checked ? 'One-click Admin enabled.' : 'One-click Admin disabled.',
+                            )
+                          }
+                        />
+                        <span>{selected.oneClickAdmin ? `Auto-login (${selected.adminUser})` : 'Off'}</span>
+                      </label>
                     </div>
                   </div>
                 </section>
@@ -524,9 +692,8 @@ export default function App() {
                 {credentials?.site.id === selected.id && (
                   <section className="credentials-panel">
                     <div>
-                      <span className="section-kicker">One-Time WordPress Admin Credentials</span>
-                      <h3>WordPress Installed</h3>
-                      <p className="mono">{credentials.siteUrl}</p>
+                      <span className="section-kicker">Admin Login Saved</span>
+                      <h3>{credentials.siteUrl}</h3>
                     </div>
                     <div className="credential-values">
                       <div>
@@ -542,7 +709,7 @@ export default function App() {
                         className="btn-secondary compact"
                         onClick={() => {
                           navigator.clipboard.writeText(credentials.adminPassword);
-                          setNotice('Admin password copied.');
+                          setNotice('Password copied.');
                         }}
                       >
                         Copy
@@ -550,142 +717,35 @@ export default function App() {
                     </div>
                   </section>
                 )}
-
-                <section>
-                  <div className="section-heading">
-                    <div>
-                      <span className="section-kicker">Quick Workflows</span>
-                      <h3>Customize & Debug</h3>
-                    </div>
-                  </div>
-                  <div className="quick-grid">
-                    {(
-                      [
-                        [Paintbrush, 'Themes & Plugins', 'Customize tokens, CSS, theme.json & hooks'],
-                        [Database, 'Database', 'Browse tables & execute SQL'],
-                        [Mail, 'Mailpit', 'Inspect local wp_mail() messages'],
-                        [Cloud, 'Live Links', 'Share offline site with HTTP Auth'],
-                        [Layers, 'Blueprints', 'Save template or ZIP snapshot'],
-                        [BookOpen, 'Help Docs', 'Offline guides & Python desktop setup'],
-                      ] as const
-                    ).map(([Icon, title, copy]) => (
-                      <button
-                        type="button"
-                        className="quick-card"
-                        key={title}
-                        onClick={() => {
-                          if (title === 'Mailpit') {
-                            setToolsSubtab('mailpit');
-                            setTab('Tools');
-                          } else if (title === 'Live Links') {
-                            setToolsSubtab('livelinks');
-                            setTab('Tools');
-                          } else {
-                            setTab(title);
-                          }
-                        }}
-                      >
-                        <Icon size={18} />
-                        <strong>{title}</strong>
-                        <span>{copy}</span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
               </>
+            )}
+
+            {tab === 'WP Browser' && selected && (
+              <WordPressBrowser
+                site={selected}
+                route={browserRoute}
+                onRouteChange={setBrowserRoute}
+                onSiteUpdated={(updated) => setSites((curr) => curr.map((s) => (s.id === updated.id ? updated : s)))}
+                onOpenThemeCustomizer={() => setTab('Themes & Plugins')}
+                onNotice={(msg) => setNotice(msg)}
+              />
             )}
 
             {tab === 'Themes & Plugins' && selected && (
               <ThemesPluginsPanel site={selected} busy={busy} onNotice={(msg) => setNotice(msg)} />
             )}
 
-            {tab === 'Database' && selected && (
-              <section className="module-panel">
-                <div className="studio-header">
-                  <div>
-                    <span className="section-kicker">Adminer / Local SQL Console</span>
-                    <h3>Database</h3>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-secondary compact"
-                    onClick={() => run(() => api.exportDatabaseSql(selected.id), 'Exported SQL dump.')}
-                  >
-                    <Download size={14} />
-                    <span>Export SQL</span>
-                  </button>
-                </div>
-
-                <div className="db-credentials-strip">
-                  <div>
-                    <span>Engine</span>
-                    <strong>{selected.databaseMode === 'sqlite' ? 'SQLite 3' : 'MariaDB 11.4'}</strong>
-                  </div>
-                  <div>
-                    <span>Host / Path</span>
-                    <strong className="mono">{selected.databaseMode === 'sqlite' ? `${selected.path}/database/site.sqlite` : '127.0.0.1'}</strong>
-                  </div>
-                  <div>
-                    <span>Database</span>
-                    <strong className="mono">local</strong>
-                  </div>
-                  <div>
-                    <span>Username</span>
-                    <strong className="mono">root</strong>
-                  </div>
-                </div>
-
-                <textarea className="code-area" value={dbSql} onChange={(e) => setDbSql(e.target.value)} />
-                <label className="check-row">
-                  <input type="checkbox" checked={dbWrite} onChange={(e) => setDbWrite(e.target.checked)} />
-                  <span>Allow write SQL for this run</span>
-                </label>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={busy}
-                    onClick={async () => {
-                      const r = await run(() => api.databaseQuery(selected.id, dbSql, dbWrite));
-                      if (r) setDbOutput(r.output);
-                    }}
-                  >
-                    <Play size={15} />
-                    <span>Run Query</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() =>
-                      setDbSql(
-                        selected.databaseMode === 'sqlite'
-                          ? "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
-                          : 'SHOW TABLES;',
-                      )
-                    }
-                  >
-                    List Tables
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => setDbSql('SELECT ID, post_title, post_status, post_type FROM wp_posts;')}
-                  >
-                    Inspect wp_posts
-                  </button>
-                </div>
-                <pre className="output">{dbOutput || 'Query output will appear here.'}</pre>
-              </section>
-            )}
-
-            {tab === 'Tools' && selected && (
+            {tab === 'Database & Tools' && selected && (
               <section className="studio-panel">
                 <div className="studio-header">
                   <div>
-                    <span className="section-kicker">Developer Utilities</span>
-                    <h3>Tools</h3>
+                    <span className="section-kicker">Developer Tools</span>
+                    <h3>Database, Mail &amp; Utilities</h3>
                   </div>
                   <div className="segmented-control">
+                    <button type="button" className={toolsSubtab === 'database' ? 'active' : ''} onClick={() => setToolsSubtab('database')}>
+                      Database
+                    </button>
                     <button type="button" className={toolsSubtab === 'mailpit' ? 'active' : ''} onClick={() => setToolsSubtab('mailpit')}>
                       Mailpit
                     </button>
@@ -693,16 +753,89 @@ export default function App() {
                       Live Links
                     </button>
                     <button type="button" className={toolsSubtab === 'shell' ? 'active' : ''} onClick={() => setToolsSubtab('shell')}>
-                      Site Shell & WP-CLI
+                      WP-CLI
                     </button>
                     <button type="button" className={toolsSubtab === 'logs' ? 'active' : ''} onClick={() => setToolsSubtab('logs')}>
                       Logs
                     </button>
+                    <button type="button" className={toolsSubtab === 'snapshots' ? 'active' : ''} onClick={() => setToolsSubtab('snapshots')}>
+                      Snapshots
+                    </button>
+                    <button type="button" className={toolsSubtab === 'deploy' ? 'active' : ''} onClick={() => setToolsSubtab('deploy')}>
+                      Deploy
+                    </button>
                     <button type="button" className={toolsSubtab === 'versions' ? 'active' : ''} onClick={() => setToolsSubtab('versions')}>
-                      Runtimes & QA
+                      Runtimes
                     </button>
                   </div>
                 </div>
+
+                {toolsSubtab === 'database' && (
+                  <div className="code-editor-pane">
+                    <div className="db-credentials-strip">
+                      <div>
+                        <span>Engine</span>
+                        <strong>{selected.databaseMode === 'sqlite' ? 'SQLite 3' : 'MariaDB 11.4'}</strong>
+                      </div>
+                      <div>
+                        <span>Database</span>
+                        <strong className="mono">local</strong>
+                      </div>
+                      <div>
+                        <span>Username</span>
+                        <strong className="mono">root</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary compact"
+                        onClick={() => run(() => api.exportDatabaseSql(selected.id), 'Exported SQL dump.')}
+                      >
+                        <Download size={14} />
+                        <span>Export SQL</span>
+                      </button>
+                    </div>
+                    <textarea className="code-area" value={dbSql} onChange={(e) => setDbSql(e.target.value)} />
+                    <label className="check-row">
+                      <input type="checkbox" checked={dbWrite} onChange={(e) => setDbWrite(e.target.checked)} />
+                      <span>Allow write SQL for this run</span>
+                    </label>
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={busy}
+                        onClick={async () => {
+                          const r = await run(() => api.databaseQuery(selected.id, dbSql, dbWrite));
+                          if (r) setDbOutput(r.output);
+                        }}
+                      >
+                        <Database size={15} />
+                        <span>Run Query</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() =>
+                          setDbSql(
+                            selected.databaseMode === 'sqlite'
+                              ? "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
+                              : 'SHOW TABLES;',
+                          )
+                        }
+                      >
+                        List Tables
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setDbSql('SELECT ID, post_title, post_status, post_type FROM wp_posts;')}
+                      >
+                        Inspect wp_posts
+                      </button>
+                    </div>
+                    <pre className="output">{dbOutput || 'Query output will appear here.'}</pre>
+                  </div>
+                )}
 
                 {toolsSubtab === 'mailpit' && (
                   <div className="customizer-split">
@@ -720,7 +853,8 @@ export default function App() {
                             }
                           }}
                         >
-                          Send Test
+                          <Mail size={13} />
+                          <span>Send Test</span>
                         </button>
                       </div>
                       <div className="item-list">
@@ -776,9 +910,7 @@ export default function App() {
                     <div className="overview-card-head">
                       <div>
                         <h4>Live Links ({selected.slug}.localsite.io)</h4>
-                        <p className="muted-copy">
-                          Share your local site with clients or test devices. One-Click Admin is automatically disabled over Live Links.
-                        </p>
+                        <p className="muted-copy">Share your local site with HTTP Auth protection.</p>
                       </div>
                       {selected.liveLinkEnabled ? (
                         <button
@@ -810,14 +942,14 @@ export default function App() {
 
                     <div className="form-grid">
                       <label className="field-control">
-                        <span>HTTP Basic Auth Username</span>
+                        <span>HTTP Auth Username</span>
                         <input
                           value={selected.liveLinkUser ?? 'preview'}
                           onChange={(e) => handleUpdateSelected({ liveLinkUser: e.target.value })}
                         />
                       </label>
                       <label className="field-control">
-                        <span>HTTP Basic Auth Password</span>
+                        <span>HTTP Auth Password</span>
                         <input
                           value={selected.liveLinkPass ?? ''}
                           onChange={(e) => handleUpdateSelected({ liveLinkPass: e.target.value })}
@@ -836,7 +968,7 @@ export default function App() {
                 {toolsSubtab === 'shell' && (
                   <div className="code-editor-pane">
                     <label className="field-control">
-                      <span>WP-CLI Command (Site Shell)</span>
+                      <span>WP-CLI Command</span>
                       <input value={wpCli} onChange={(e) => setWpCli(e.target.value)} placeholder="plugin list" />
                     </label>
                     <label className="check-row">
@@ -895,6 +1027,171 @@ export default function App() {
                   </div>
                 )}
 
+                {toolsSubtab === 'snapshots' && (
+                  <div className="code-editor-pane">
+                    <div className="inline-form">
+                      <input
+                        value={snapshotName}
+                        onChange={(e) => setSnapshotName(e.target.value)}
+                        placeholder="Snapshot label (e.g. Before plugin test)"
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={async () => {
+                          const s = await run(() => api.createSnapshot(selected.id, snapshotName), 'Snapshot created.');
+                          if (s) {
+                            setSnapshots([s, ...snapshots]);
+                            setSnapshotName('');
+                          }
+                        }}
+                      >
+                        <Camera size={15} />
+                        <span>Create Snapshot</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary compact"
+                        onClick={async () => setSnapshots(await api.listSnapshots(selected.id))}
+                      >
+                        <RefreshCw size={14} />
+                      </button>
+                    </div>
+                    <div className="snapshot-list">
+                      {snapshots.map((s) => (
+                        <div key={s.id} className="snapshot-row">
+                          <div>
+                            <strong>{s.name}</strong>
+                            <span className="tabular-nums">
+                              {new Date(s.createdAt).toLocaleString()} · {bytes(s.sizeBytes)} · {s.databaseMode}
+                            </span>
+                          </div>
+                          <div className="button-row">
+                            <button
+                              type="button"
+                              className="btn-secondary compact"
+                              onClick={() => run(() => api.restoreSnapshot(selected.id, s.id), 'Snapshot restored.')}
+                            >
+                              <RotateCcw size={13} />
+                              <span>Restore</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-danger compact"
+                              onClick={async () => {
+                                await run(() => api.deleteSnapshot(selected.id, s.id), 'Snapshot deleted.');
+                                setSnapshots(snapshots.filter((x) => x.id !== s.id));
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="inline-form import-row">
+                      <input
+                        value={archivePath}
+                        onChange={(e) => setArchivePath(e.target.value)}
+                        placeholder="Path to .zip archive for site import"
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={!archivePath || busy}
+                        onClick={async () => {
+                          await run(() => api.importSite(selected.id, archivePath), 'Archive imported into workspace.');
+                          await refresh();
+                        }}
+                      >
+                        <Upload size={15} />
+                        <span>Import ZIP</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {toolsSubtab === 'deploy' && (
+                  <div className="code-editor-pane">
+                    <div className="form-grid deploy-form">
+                      <label className="field-control">
+                        <span>Adapter</span>
+                        <select
+                          value={deploy.kind}
+                          onChange={(e) => {
+                            const kind = e.target.value as DeployInput['kind'];
+                            setDeploy({
+                              ...deploy,
+                              kind,
+                              port: kind === 'ssh' ? 22 : kind === 'cpanel' ? 2083 : null,
+                            });
+                          }}
+                        >
+                          <option value="ssh">SSH / SCP</option>
+                          <option value="cpanel">cPanel UAPI</option>
+                          <option value="connector">PinWP Connector</option>
+                        </select>
+                      </label>
+                      <label className="field-control">
+                        <span>Host</span>
+                        <input value={deploy.host} onChange={(e) => setDeploy({ ...deploy, host: e.target.value })} placeholder="example.com" />
+                      </label>
+                      <label className="field-control">
+                        <span>Port</span>
+                        <input
+                          type="number"
+                          value={deploy.port ?? ''}
+                          onChange={(e) => setDeploy({ ...deploy, port: e.target.value ? Number(e.target.value) : null })}
+                        />
+                      </label>
+                      <label className="field-control">
+                        <span>Username</span>
+                        <input value={deploy.username} onChange={(e) => setDeploy({ ...deploy, username: e.target.value })} />
+                      </label>
+                      <label className="field-control">
+                        <span>Secret / Token</span>
+                        <input type="password" value={deploy.secret} onChange={(e) => setDeploy({ ...deploy, secret: e.target.value })} />
+                      </label>
+                      <label className="field-control">
+                        <span>Remote Path</span>
+                        <input value={deploy.remotePath} onChange={(e) => setDeploy({ ...deploy, remotePath: e.target.value })} />
+                      </label>
+                      <label className="field-control span-2">
+                        <span>Remote Site URL</span>
+                        <input
+                          value={deploy.siteUrl}
+                          onChange={(e) => setDeploy({ ...deploy, siteUrl: e.target.value })}
+                          placeholder="https://example.com"
+                        />
+                      </label>
+                    </div>
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={async () => {
+                          const r = await run(() => api.testDeployment({ ...deploy, siteId: selected.id }));
+                          if (r) setDeployOutput(r.message);
+                        }}
+                      >
+                        <Server size={15} />
+                        <span>Test Connection</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={async () => {
+                          const r = await run(() => api.deploySite({ ...deploy, siteId: selected.id }));
+                          if (r) setDeployOutput(r.message);
+                        }}
+                      >
+                        Push to Remote
+                      </button>
+                    </div>
+                    <pre className="output">{deployOutput || 'Connect output will appear here.'}</pre>
+                  </div>
+                )}
+
                 {toolsSubtab === 'versions' && (
                   <div className="code-editor-pane">
                     <div className="version-manager">
@@ -905,10 +1202,7 @@ export default function App() {
                             <div key={v.key} className="version-row">
                               <span>
                                 <strong>PHP {v.key}</strong>
-                                <small className="tabular-nums">
-                                  {v.version}
-                                  {v.bundled ? ' · Default' : ''}
-                                </small>
+                                <small className="tabular-nums">{v.version}</small>
                               </span>
                               {v.installed ? (
                                 <button
@@ -946,10 +1240,7 @@ export default function App() {
                             <div key={v.key} className="version-row">
                               <span>
                                 <strong>WordPress {v.key}</strong>
-                                <small className="tabular-nums">
-                                  {v.version}
-                                  {v.bundled ? ' · Default' : ''}
-                                </small>
+                                <small className="tabular-nums">{v.version}</small>
                               </span>
                               {v.installed ? (
                                 <button
@@ -1045,114 +1336,20 @@ export default function App() {
             )}
 
             {tab === 'Blueprints' && selected && (
-              <div className="stack-sections">
-                <BlueprintsPanel
-                  site={selected}
-                  blueprints={blueprints}
-                  busy={busy}
-                  onSaveBlueprint={async (bpName, bpDesc) => {
-                    const bp = await run(() => api.saveSiteAsBlueprint(selected.id, bpName, bpDesc), `Saved Blueprint "${bpName}".`);
-                    if (bp) setBlueprints((curr) => [bp, ...curr]);
-                  }}
-                  onDeleteBlueprint={async (bpId) => {
-                    const next = await run(() => api.deleteBlueprint(bpId), 'Blueprint removed.');
-                    if (next) setBlueprints(next);
-                  }}
-                  onCreateFromBlueprint={() => setShowCreate(true)}
-                />
-
-                <section className="module-panel">
-                  <div className="section-heading">
-                    <div>
-                      <span className="section-kicker">Site Snapshots & Import</span>
-                      <h3>Restore Points</h3>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-secondary compact"
-                      onClick={async () => setSnapshots(await api.listSnapshots(selected.id))}
-                    >
-                      <RefreshCw size={14} />
-                      <span>Refresh</span>
-                    </button>
-                  </div>
-                  <div className="inline-form">
-                    <input
-                      value={snapshotName}
-                      onChange={(e) => setSnapshotName(e.target.value)}
-                      placeholder="Snapshot label (e.g. Before plugin test)"
-                    />
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={async () => {
-                        const s = await run(() => api.createSnapshot(selected.id, snapshotName), 'Snapshot created.');
-                        if (s) {
-                          setSnapshots([s, ...snapshots]);
-                          setSnapshotName('');
-                        }
-                      }}
-                    >
-                      <Camera size={15} />
-                      <span>Create Snapshot</span>
-                    </button>
-                  </div>
-                  <div className="snapshot-list">
-                    {snapshots.map((s) => (
-                      <div key={s.id} className="snapshot-row">
-                        <div>
-                          <strong>{s.name}</strong>
-                          <span className="tabular-nums">
-                            {new Date(s.createdAt).toLocaleString()} · {bytes(s.sizeBytes)} · {s.databaseMode}
-                          </span>
-                        </div>
-                        <div className="button-row">
-                          <button
-                            type="button"
-                            className="btn-secondary compact"
-                            onClick={async () => {
-                              if (!window.confirm('Restore this snapshot?')) return;
-                              await run(() => api.restoreSnapshot(selected.id, s.id), 'Snapshot restored.');
-                            }}
-                          >
-                            <RotateCcw size={13} />
-                            <span>Restore</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-danger compact"
-                            onClick={async () => {
-                              await run(() => api.deleteSnapshot(selected.id, s.id), 'Snapshot deleted.');
-                              setSnapshots(snapshots.filter((x) => x.id !== s.id));
-                            }}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="inline-form import-row">
-                    <input
-                      value={archivePath}
-                      onChange={(e) => setArchivePath(e.target.value)}
-                      placeholder="Path to .zip archive for site import"
-                    />
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={!archivePath || busy}
-                      onClick={async () => {
-                        await run(() => api.importSite(selected.id, archivePath), 'Archive imported into workspace.');
-                        await refresh();
-                      }}
-                    >
-                      <Upload size={15} />
-                      <span>Import ZIP</span>
-                    </button>
-                  </div>
-                </section>
-              </div>
+              <BlueprintsPanel
+                site={selected}
+                blueprints={blueprints}
+                busy={busy}
+                onSaveBlueprint={async (bpName, bpDesc) => {
+                  const bp = await run(() => api.saveSiteAsBlueprint(selected.id, bpName, bpDesc), `Saved Blueprint "${bpName}".`);
+                  if (bp) setBlueprints((curr) => [bp, ...curr]);
+                }}
+                onDeleteBlueprint={async (bpId) => {
+                  const next = await run(() => api.deleteBlueprint(bpId), 'Blueprint removed.');
+                  if (next) setBlueprints(next);
+                }}
+                onCreateFromBlueprint={() => setShowCreate(true)}
+              />
             )}
 
             {tab === 'Add-ons' && (
@@ -1170,106 +1367,6 @@ export default function App() {
               />
             )}
 
-            {tab === 'Connect' && selected && (
-              <section className="module-panel">
-                <div className="studio-header">
-                  <div>
-                    <span className="section-kicker">Local Connect & Push</span>
-                    <h3>Deploy to Hosting</h3>
-                  </div>
-                </div>
-                <div className="form-grid deploy-form">
-                  <label className="field-control">
-                    <span>Adapter</span>
-                    <select
-                      value={deploy.kind}
-                      onChange={(e) => {
-                        const kind = e.target.value as DeployInput['kind'];
-                        setDeploy({
-                          ...deploy,
-                          kind,
-                          port: kind === 'ssh' ? 22 : kind === 'cpanel' ? 2083 : null,
-                        });
-                      }}
-                    >
-                      <option value="ssh">SSH / SCP</option>
-                      <option value="cpanel">cPanel UAPI</option>
-                      <option value="connector">PinWP Connector</option>
-                    </select>
-                  </label>
-                  <label className="field-control">
-                    <span>Host</span>
-                    <input value={deploy.host} onChange={(e) => setDeploy({ ...deploy, host: e.target.value })} placeholder="example.com" />
-                  </label>
-                  <label className="field-control">
-                    <span>Port</span>
-                    <input
-                      type="number"
-                      value={deploy.port ?? ''}
-                      onChange={(e) => setDeploy({ ...deploy, port: e.target.value ? Number(e.target.value) : null })}
-                    />
-                  </label>
-                  <label className="field-control">
-                    <span>Username</span>
-                    <input value={deploy.username} onChange={(e) => setDeploy({ ...deploy, username: e.target.value })} />
-                  </label>
-                  <label className="field-control">
-                    <span>Secret / Token</span>
-                    <input type="password" value={deploy.secret} onChange={(e) => setDeploy({ ...deploy, secret: e.target.value })} />
-                  </label>
-                  <label className="field-control">
-                    <span>Remote Path</span>
-                    <input value={deploy.remotePath} onChange={(e) => setDeploy({ ...deploy, remotePath: e.target.value })} />
-                  </label>
-                  <label className="field-control span-2">
-                    <span>Remote Site URL</span>
-                    <input
-                      value={deploy.siteUrl}
-                      onChange={(e) => setDeploy({ ...deploy, siteUrl: e.target.value })}
-                      placeholder="https://example.com"
-                    />
-                  </label>
-                </div>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={async () => {
-                      const r = await run(() => api.testDeployment({ ...deploy, siteId: selected.id }));
-                      if (r) setDeployOutput(r.message);
-                    }}
-                  >
-                    <Server size={15} />
-                    <span>Test Connection</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={async () => {
-                      const r = await run(() => api.deploySite({ ...deploy, siteId: selected.id }));
-                      if (r) setDeployOutput(r.message);
-                    }}
-                  >
-                    Push to Remote
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    disabled={deploy.kind === 'cpanel'}
-                    onClick={async () => {
-                      if (!window.confirm('Restore the latest remote backup?')) return;
-                      const r = await run(() => api.rollbackDeployment({ ...deploy, siteId: selected.id }));
-                      if (r) setDeployOutput(r.message);
-                    }}
-                  >
-                    <RotateCcw size={15} />
-                    <span>Rollback</span>
-                  </button>
-                </div>
-                <pre className="output">{deployOutput || 'Connect output will appear here.'}</pre>
-              </section>
-            )}
-
             {tab === 'Help Docs' && <HelpDocsPanel />}
           </div>
         )}
@@ -1279,7 +1376,7 @@ export default function App() {
             blueprints={blueprints}
             busy={busy}
             onClose={() => setShowCreate(false)}
-            onCreate={handleCreateSite}
+            onCreateAndInstall={handleCreateAndInstall}
           />
         )}
       </main>

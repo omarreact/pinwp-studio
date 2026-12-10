@@ -26,6 +26,8 @@ export interface SiteRecord {
   liveLinkPass?: string;
   customDomain?: string | null;
   lastSnapshotAt?: string | null;
+  wpSetupCompleted?: boolean;
+  tagline?: string;
 }
 
 export interface CreateSiteInput {

@@ -141,6 +141,12 @@ def make_handler(backend: PinWPBackend):
             if path == "/api/logs/read":
                 self._send_json(200, {"content": backend.read_log(body["path"], body.get("maxBytes", 200_000))})
                 return
+            if path == "/api/open":
+                target = str(body.get("target", ""))
+                if target.startswith(("http://", "https://")):
+                    webbrowser.open(target)
+                self._send_json(200, {"ok": True})
+                return
 
             parts = path.strip("/").split("/")
             if len(parts) >= 4 and parts[0] == "api" and parts[1] == "sites":
@@ -148,6 +154,8 @@ def make_handler(backend: PinWPBackend):
                 action = "/".join(parts[3:])
                 if action == "provision":
                     self._send_json(200, backend.provision_site(site_id))
+                elif action == "wp-setup":
+                    self._send_json(200, backend.complete_wp_setup(site_id, body))
                 elif action == "settings":
                     self._send_json(200, backend.update_site_settings(site_id, body))
                 elif action == "clone":

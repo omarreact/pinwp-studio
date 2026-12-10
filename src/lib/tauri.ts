@@ -31,7 +31,8 @@ export async function detectRuntimeMode(): Promise<'tauri' | 'python' | 'browser
   if (pythonBackendAvailable !== null) return pythonBackendAvailable ? 'python' : 'browser';
   try {
     const res = await fetch('/api/health', { cache: 'no-store' });
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const data = (await res.json()) as { ok?: boolean; runtime?: string };
       pythonBackendAvailable = Boolean(data.ok && data.runtime === 'python-desktop');
     } else {
@@ -382,7 +383,54 @@ export async function runtimePreflight(): Promise<RuntimePreflight> {
   return browser.runtimePreflight();
 }
 
+export async function completeWpSetup(
+  id: string,
+  input: { siteTitle: string; adminUser: string; adminEmail: string; tagline?: string },
+): Promise<SiteRecord> {
+  const mode = await detectRuntimeMode();
+  if (mode === 'python') {
+    return apiFetch(`/api/sites/${id}/wp-setup`, { method: 'POST', body: JSON.stringify(input) });
+  }
+  return browser.completeWpSetup(id, input);
+}
+
+export async function listWpPosts(id: string): Promise<Array<Record<string, string>>> {
+  const mode = await detectRuntimeMode();
+  if (mode === 'python') {
+    const res = await databaseQuery(id, 'SELECT ID, post_title, post_status, post_type FROM wp_posts ORDER BY ID DESC;', false);
+    const lines = res.output.split('\n').slice(2).filter(Boolean);
+    return lines.map((line) => {
+      const [ID = '', post_title = '', post_status = 'publish', post_type = 'post'] = line.split('\t|\t');
+      return { ID, post_title, post_status, post_type };
+    });
+  }
+  return browser.listWpPosts(id);
+}
+
+export async function createWpPost(
+  id: string,
+  postTitle: string,
+  postType: 'post' | 'page' = 'post',
+): Promise<Array<Record<string, string>>> {
+  const mode = await detectRuntimeMode();
+  if (mode === 'python') {
+    const safeTitle = postTitle.replace(/'/g, "''").trim() || `New ${postType}`;
+    await databaseQuery(
+      id,
+      `INSERT INTO wp_posts (post_title, post_status, post_type) VALUES ('${safeTitle}', 'publish', '${postType}');`,
+      true,
+    );
+    return listWpPosts(id);
+  }
+  return browser.createWpPost(id, postTitle, postType);
+}
+
 export async function openExternal(target: string): Promise<void> {
+  const mode = await detectRuntimeMode();
+  if (mode === 'python') {
+    await apiFetch('/api/open', { method: 'POST', body: JSON.stringify({ target }) });
+    return;
+  }
   if (!isTauri()) return;
   const { openUrl, openPath } = await import('@tauri-apps/plugin-opener');
   if (/^https?:\/\//i.test(target)) await openUrl(target); else await openPath(target);

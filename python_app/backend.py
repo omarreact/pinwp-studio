@@ -379,6 +379,8 @@ class PinWPBackend:
             "liveLinkPass": secrets.token_hex(3),
             "customDomain": f"{slug}.local",
             "lastSnapshotAt": None,
+            "wpSetupCompleted": bool(blueprint),
+            "tagline": "Just another WordPress site",
         }
         sites.insert(0, site)
         self._save_sites(sites)
@@ -404,6 +406,9 @@ class PinWPBackend:
             "liveLinkUrl",
             "liveLinkUser",
             "liveLinkPass",
+            "wpSetupCompleted",
+            "tagline",
+            "name",
         ):
             if key in updates:
                 site[key] = updates[key]
@@ -535,12 +540,29 @@ class PinWPBackend:
         sites, site = self._get_site(site_id)
         site_dir = self._site_dir(site)
         public_dir = site_dir / "public"
+        wp_admin_dir = public_dir / "wp-admin"
+        wp_admin_dir.mkdir(parents=True, exist_ok=True)
         index_php = public_dir / "index.php"
+        install_php = wp_admin_dir / "install.php"
         if not index_php.exists():
             index_php.write_text(
-                f"<?php\n// PinWP Studio local WordPress bootstrap for {site['name']}\n"
-                f"header('Content-Type: text/html; charset=utf-8');\n"
-                f"echo '<h1>' . htmlspecialchars({site['name']!r}) . '</h1>';\n",
+                f"<?php\nheader('Content-Type: text/html; charset=utf-8');\n"
+                f"echo '<!doctype html><html><body style=\"font-family:sans-serif;padding:40px;\">"
+                f"<h1>' . htmlspecialchars({site['name']!r}) . '</h1>"
+                f"<p>Running locally via PinWP Studio.</p>"
+                f"<p><a href=\"/wp-admin/install.php\">Open WordPress Setup</a></p></body></html>';\n",
+                encoding="utf-8",
+            )
+        if not install_php.exists():
+            install_php.write_text(
+                "<?php\nheader('Content-Type: text/html; charset=utf-8');\n"
+                f"$siteName = {site['name']!r};\n"
+                "echo '<!doctype html><html><head><title>WordPress Setup</title></head>"
+                "<body style=\"font-family:system-ui,sans-serif;background:#f0f0f1;padding:48px 16px;\">"
+                "<div style=\"max-width:560px;margin:0 auto;background:#fff;padding:28px;border:1px solid #dcdcde;border-radius:8px;\">"
+                "<h2>WordPress 5-Minute Setup</h2><p>Site: <strong>' . htmlspecialchars($siteName) . '</strong></p>"
+                "<p>Your local PHP + SQLite WordPress runtime is active.</p>"
+                "<p><a href=\"/\" style=\"color:#2271b1;font-weight:600;\">View Site &rarr;</a></p></div></body></html>';\n",
                 encoding="utf-8",
             )
         self._ensure_sqlite_db(site)
@@ -874,3 +896,29 @@ class PinWPBackend:
                 self.versions_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
                 return catalog
         raise ValueError(f"Unknown {kind} version '{key}'.")
+
+    def complete_wp_setup(self, site_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sites, site = self._get_site(site_id)
+        title = (payload.get("siteTitle") or site["name"]).strip()
+        user = (payload.get("adminUser") or site.get("adminUser") or "admin").strip()
+        email = (payload.get("adminEmail") or "admin@local.test").strip()
+        tagline = (payload.get("tagline") or "Just another WordPress site").strip()
+
+        site["name"] = title
+        site["adminUser"] = user
+        site["tagline"] = tagline
+        site["wpSetupCompleted"] = True
+        site["provisioned"] = True
+        site["status"] = "running"
+
+        db_path = self._ensure_sqlite_db(site)
+        with sqlite3.connect(db_path) as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO wp_options (option_name, option_value) VALUES (?, ?)",
+                [("blogname", title), ("blogdescription", tagline)],
+            )
+            conn.execute("UPDATE wp_users SET user_login = ?, user_email = ?, display_name = ? WHERE ID = 1", (user, email, user))
+            conn.commit()
+        self._save_sites(sites)
+        return site
+
