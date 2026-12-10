@@ -1,0 +1,6 @@
+python_app/
+src-tauri/
+scripts/
+docs/
+connector/
+runtime/

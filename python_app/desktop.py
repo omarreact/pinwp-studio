@@ -227,7 +227,7 @@ def main() -> None:
             try:
                 import webview  # type: ignore
 
-                window = webview.create_window(
+                webview.create_window(
                     "PinWP Studio",
                     url,
                     width=1380,

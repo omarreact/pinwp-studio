@@ -15,13 +15,13 @@ PinWP Studio uses **`pywebview`** + Python 3's standard library (`http.server`, 
    ```
 3. Launch the native desktop window:
    ```bash
-   python python_app/app.py
+   python python_app/desktop.py
    ```
-   (Or run `python python_app/app.py --web` to serve the offline UI in your default browser without `pywebview`.)
+   (Or run `python python_app/desktop.py --web` to serve the offline UI in your default browser without `pywebview`.)
 
 ## Package a Single Executable (Optional)
 
 ```bash
 pip install pyinstaller
-pyinstaller --onefile --windowed --name "PinWP Studio" --add-data "dist:dist" python_app/app.py
+pyinstaller --onefile --windowed --name "PinWP Studio" --add-data "dist:dist" python_app/desktop.py
 ```
