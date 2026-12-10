@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import sys
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -13,8 +14,19 @@ from urllib.parse import urlparse
 
 from backend import PinWPBackend
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DIST_DIR = PROJECT_ROOT / "dist"
+
+def _resolve_dist_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass and (Path(meipass) / "dist").exists():
+            return Path(meipass) / "dist"
+        exe_dist = Path(sys.executable).resolve().parent / "dist"
+        if exe_dist.exists():
+            return exe_dist
+    return Path(__file__).resolve().parent.parent / "dist"
+
+
+DIST_DIR = _resolve_dist_dir()
 
 
 def make_handler(backend: PinWPBackend):

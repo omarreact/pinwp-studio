@@ -8,11 +8,38 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _bundled_runtime_dir() -> Path | None:
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "runtime")
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "runtime")
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates.append(repo_root / "dist" / "runtime-windows-x64")
+    candidates.append(repo_root / "src-tauri" / "runtime")
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return None
+
+
+def _find_tool(name: str, bundled_rel: str | None = None) -> str | None:
+    runtime_dir = _bundled_runtime_dir()
+    if runtime_dir and bundled_rel:
+        bundled = runtime_dir / bundled_rel
+        if bundled.is_file():
+            return str(bundled)
+    return shutil.which(name)
 
 
 def utc_now() -> str:
@@ -542,6 +569,19 @@ class PinWPBackend:
         public_dir = site_dir / "public"
         wp_admin_dir = public_dir / "wp-admin"
         wp_admin_dir.mkdir(parents=True, exist_ok=True)
+
+        runtime_dir = _bundled_runtime_dir()
+        bundled_wp = runtime_dir / "wordpress" if runtime_dir else None
+        if bundled_wp and (bundled_wp / "wp-settings.php").is_file() and not (public_dir / "wp-settings.php").is_file():
+            shutil.copytree(bundled_wp, public_dir, dirs_exist_ok=True)
+            sqlite_src = runtime_dir / "plugins" / "sqlite-database-integration" if runtime_dir else None
+            if sqlite_src and sqlite_src.is_dir():
+                sqlite_dst = public_dir / "wp-content" / "plugins" / "sqlite-database-integration"
+                shutil.copytree(sqlite_src, sqlite_dst, dirs_exist_ok=True)
+                db_copy = sqlite_src / "db.copy"
+                if db_copy.is_file():
+                    (public_dir / "wp-content" / "db.php").write_text(db_copy.read_text(encoding="utf-8"), encoding="utf-8")
+
         index_php = public_dir / "index.php"
         install_php = wp_admin_dir / "install.php"
         if not index_php.exists():
@@ -580,15 +620,17 @@ class PinWPBackend:
         }
 
     def _start_php_if_available(self, site: dict[str, Any]) -> None:
-        php_bin = shutil.which("php")
+        php_bin = _find_tool("php", "php/php.exe")
         if not php_bin or site["id"] in self.processes:
             return
         log_path = self._site_dir(site) / "logs" / "php-server.log"
         log_handle = open(log_path, "ab")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
             [php_bin, "-S", f"127.0.0.1:{site['port']}", "-t", str(self._site_dir(site) / "public")],
             stdout=log_handle,
             stderr=subprocess.STDOUT,
+            creationflags=creationflags,
         )
         self.processes[site["id"]] = proc
 

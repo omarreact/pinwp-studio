@@ -1,27 +1,35 @@
-# PinWP Studio — Lightweight Python Desktop Shell
+# PinWP Studio — Offline Windows Desktop & Installer
 
-PinWP Studio uses **`pywebview`** + Python 3's standard library (`http.server`, `sqlite3`, `zipfile`, `subprocess`) to run as a lightweight offline-first desktop application using the operating system's native WebView (WebView2 on Windows, WebKit on macOS/Linux) with zero Chromium or Node runtime bloat at runtime.
+PinWP Studio runs as a standalone **offline Windows desktop application** using Python + native Windows WebView2 (`pywebview`), an embedded local server, SQLite, and optional bundled PHP + WordPress runtime—**no web connection or browser required**.
 
-## Run Locally (Offline)
+## Build Installable Windows `.exe` (`PinWP-Studio-Setup.exe`)
 
-1. Build the static web UI once:
-   ```bash
-   npm install
-   npm run build
-   ```
-2. Install the lightweight Python desktop wrapper:
-   ```bash
-   pip install -r python_app/requirements.txt
-   ```
-3. Launch the native desktop window:
-   ```bash
-   python python_app/desktop.py
-   ```
-   (Or run `python python_app/desktop.py --web` to serve the offline UI in your default browser without `pywebview`.)
+On Windows 10/11 (with Node.js 20+, Python 3.11+, and [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
-## Package a Single Executable (Optional)
+```powershell
+# Builds the desktop app + offline PHP/WordPress runtime into dist\PinWP-Studio-Setup.exe
+.\scripts\build-windows-exe.ps1 -IncludeRuntime
+```
+
+Or without bundling the PHP/WordPress archive (~20 MB lightweight installer):
+
+```powershell
+.\scripts\build-windows-exe.ps1
+```
+
+This creates:
+- `dist\PinWP-Studio-Setup.exe` — Standard Windows installer (Start Menu + Desktop shortcut + Uninstaller, no admin rights required).
+- `dist\PinWP-Studio-Setup.sha256.txt` — SHA-256 verification checksum.
+
+## Automated Windows Build (GitHub Actions)
+
+Every push to `main` runs `.github/workflows/windows-installer.yml` on `windows-latest` and publishes `PinWP-Studio-Setup.exe` under **GitHub Actions Artifacts** and the **`windows-latest` GitHub Release**.
+
+## Run From Source (Offline)
 
 ```bash
-pip install pyinstaller
-pyinstaller --onefile --windowed --name "PinWP Studio" --add-data "dist:dist" python_app/desktop.py
+npm install
+npm run build
+pip install -r python_app/requirements.txt
+python python_app/desktop.py
 ```

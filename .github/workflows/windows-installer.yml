@@ -1,0 +1,66 @@
+name: Build Windows Offline Installer (.exe)
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-setup:
+    name: Build PinWP-Studio-Setup.exe (Offline Windows Installer)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build offline Windows installer EXE (with bundled PHP & WordPress runtime)
+        shell: pwsh
+        run: |
+          ./scripts/build-windows-exe.ps1 -IncludeRuntime
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PinWP-Studio-Setup-Windows
+          path: |
+            dist/PinWP-Studio-Setup.exe
+            dist/PinWP-Studio-Setup.sha256.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish latest Windows Setup EXE to GitHub Releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "windows-latest"
+          $exists = $true
+          try {
+            gh release view $tag --repo $env:GITHUB_REPOSITORY | Out-Null
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            gh release upload $tag dist/PinWP-Studio-Setup.exe dist/PinWP-Studio-Setup.sha256.txt --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag dist/PinWP-Studio-Setup.exe dist/PinWP-Studio-Setup.sha256.txt `
+              --repo $env:GITHUB_REPOSITORY `
+              --target $env:GITHUB_SHA `
+              --title "PinWP Studio — Offline Windows Installer" `
+              --notes "Offline Windows desktop installer (PinWP-Studio-Setup.exe) with bundled Python/WebView2 shell, PHP, WordPress, and SQLite."
+          }
