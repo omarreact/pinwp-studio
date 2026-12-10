@@ -1,4 +1,5 @@
 export type DatabaseMode = 'sqlite' | 'mariadb';
+export type WebServerType = 'nginx' | 'apache' | 'php-builtin';
 export type SiteStatus = 'stopped' | 'running' | 'provisioning' | 'needsRuntime' | 'error';
 
 export interface SiteRecord {
@@ -9,12 +10,20 @@ export interface SiteRecord {
   phpVersion: string;
   wordpressVersion: string;
   databaseMode: DatabaseMode;
+  webServer: WebServerType;
   port: number;
   domain: string;
   path: string;
   provisioned: boolean;
   createdAt: string;
   httpsEnabled: boolean;
+  sslTrusted: boolean;
+  oneClickAdmin: boolean;
+  adminUser: string;
+  liveLinkEnabled: boolean;
+  liveLinkUrl?: string | null;
+  liveLinkUser?: string;
+  liveLinkPass?: string;
   customDomain?: string | null;
   lastSnapshotAt?: string | null;
 }
@@ -25,6 +34,45 @@ export interface CreateSiteInput {
   phpVersion: string;
   wordpressVersion: string;
   databaseMode: DatabaseMode;
+  webServer?: WebServerType;
+  adminUser?: string;
+  adminPassword?: string;
+  adminEmail?: string;
+  blueprintId?: string;
+}
+
+export interface BlueprintRecord {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  phpVersion: string;
+  webServer: WebServerType;
+  databaseMode: DatabaseMode;
+  activeTheme: string;
+  activePlugins: string[];
+  themes: WordPressTheme[];
+  plugins: WordPressPlugin[];
+}
+
+export interface AddonRecord {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  category: 'Performance' | 'Developer' | 'Backups' | 'Workflow';
+  description: string;
+  installed: boolean;
+  enabled: boolean;
+}
+
+export interface MailpitMessage {
+  id: string;
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+  createdAt: string;
 }
 
 export interface ToolProbe {
@@ -109,4 +157,44 @@ export interface CompatibilityMatrixReport {
   rows: CompatibilityMatrixRow[];
   passed: number;
   failed: number;
+}
+
+export interface ThemeTokens {
+  primaryColor: string;
+  accentColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  textColor: string;
+  headingFont: string;
+  bodyFont: string;
+  baseFontSize: number;
+  containerWidth: number;
+  borderRadius: number;
+  headerLayout: 'split' | 'centered' | 'minimal';
+}
+
+export interface WordPressTheme {
+  slug: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  active: boolean;
+  isCustom: boolean;
+  tokens: ThemeTokens;
+  styleCss: string;
+  themeJson: string;
+  functionsPhp: string;
+}
+
+export interface WordPressPlugin {
+  slug: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  active: boolean;
+  isCustom: boolean;
+  settings: Record<string, string | number | boolean>;
+  phpCode: string;
 }
